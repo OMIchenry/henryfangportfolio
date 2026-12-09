@@ -235,9 +235,9 @@ for(let i=0;i<6;i++)coin(VOL.x+cos(i*1.05)*2.9,VOL.z+sin(i*1.05)*2.9,TOP+8.2);co
 p=at('hfetf');const SW=[['#c8102e',20.8],['#e8622c',20.8],['#3f6fe0',20.8],['#2f8f9d',12.5],['#ffb52e',8.3],['#b06ad0',4.2],['#45b36b',4.2],['#8a6f5a',4.2],['#5fb7e6',4.2]];
 SW.forEach(([col,w],i)=>{const h=w*.42,x=p.x-4+i*2.35,z=p.z-4;prop([[rbox(1.7,h,1.7,.15),col,0,h/2,0],[rbox(2.1,.35,2.1,.1),'#fff3df',0,.17,0]],x,TOP,z);solid(x,z,1)});
 label('Sector weights',p.x+5.4,TOP+10.6,p.z-4,.7);
-const fx=p.x+4,fz=p.z+9;prop([[cyl(3,3.3,.9,18),'#fff3df',0,.45,0],[cyl(2.5,2.5,.95,18),'#5fb7e6',0,.5,0],[cyl(.45,.6,5.5,10),'#fff3df',0,2.75,0],[cyl(1.3,.5,.5,12),'#ffc22e',0,5.6,0]],fx,TOP,fz);solid(fx,fz,3.2);
-label('Monthly payouts',fx,TOP+8,fz,.6);
-const drip=[...Array(14)].map((_,i)=>{const o=put(coinG,fx,TOP+5,fz,0,goldM);o.scale.setScalar(.55);return{o,k:i/14}});
+const fnx=p.x+4,fnz=p.z+9;prop([[cyl(3,3.3,.9,18),'#fff3df',0,.45,0],[cyl(2.5,2.5,.95,18),'#5fb7e6',0,.5,0],[cyl(.45,.6,5.5,10),'#fff3df',0,2.75,0],[cyl(1.3,.5,.5,12),'#ffc22e',0,5.6,0]],fnx,TOP,fnz);solid(fnx,fnz,3.2);
+label('Monthly payouts',fnx,TOP+8,fnz,.6);
+const drip=[...Array(14)].map((_,i)=>{const o=put(coinG,fnx,TOP+5,fnz,0,goldM);o.scale.setScalar(.55);return{o,k:i/14}});
 /* ---- things to knock over ---- */
 const bodies=[],body=(o,hx,hy,hz)=>{bodies.push({o,h:[hx,hy,hz],r:max(hx,hz)+.25,v:V(),w:V(),on:false,p0:o.position.clone(),q0:o.quaternion.clone(),t:0})};
 const cols=['#e8524f','#ffb52e','#3f9fe0','#45b36b','#b06ad0'];
@@ -362,7 +362,7 @@ function step(dt){
  for(const q of pts)if(q.t>0){q.t-=dt;q.v.y-=q.g*dt;q.o.position.addScaledVector(q.v,dt);q.o.scale.setScalar(max(.001,q.s*q.t/q.l));if(q.t<=0)q.o.visible=false}
  for(const it of items){it.o.rotation.y+=dt*1.5;if(!it.in)it.o.position.y=TOP+2.6+sin(time*2)*.25}
  rings.forEach((m,i)=>m.scale.setScalar(1+sin(time*3+i)*.06));foams.forEach((m,i)=>{m.scale.setScalar(1+sin(time*.9+i)*.012)});wt.offset.x=time*.006;wt.offset.y=sin(time*.3)*.01;
- for(const b of blades)b.rotation.z-=dt*1.7;for(const d of drip){const u=(time*.35+d.k)%1,a=d.k*6.28+time*.6,rr=.6+u*1.8;d.o.position.set(fx+cos(a)*rr,TOP+5.9+u*1.2-u*u*5.6,fz+sin(a)*rr);d.o.rotation.y=a*2;d.o.visible=u<.97}beam.rotation.y+=dt*.7;bear.scale.y=1+sin(time*1.6)*.05;
+ for(const b of blades)b.rotation.z-=dt*1.7;for(const d of drip){const u=(time*.35+d.k)%1,a=d.k*6.28+time*.6,rr=.6+u*1.8;d.o.position.set(fnx+cos(a)*rr,TOP+5.9+u*1.2-u*u*5.6,fnz+sin(a)*rr);d.o.rotation.y=a*2;d.o.visible=u<.97}beam.rotation.y+=dt*.7;bear.scale.y=1+sin(time*1.6)*.05;
  if(Math.random()<dt*5)puff(vol.x+J(2),TOP+9,vol.z+J(2),'s',J(1)+.8,2.6,J(1),2.6,-.4,3);if(Math.random()<dt*.8)puff(bear.position.x+1,TOP+2.5,bear.position.z+2,'w',.4,1.4,0,1.8,0,.8);
  for(const s of solids)if(s.w>0&&s.o){s.w=max(0,s.w-dt*.9);s.o.rotation.z=sin(time*18)*.16*s.w}
  const ba=time*.1;bull.position.set(cos(ba)*18,TOP+abs(sin(time*6))*.12,sin(ba)*18);bull.rotation.y=-ba;bullS.x=bull.position.x;bullS.z=bull.position.z;
