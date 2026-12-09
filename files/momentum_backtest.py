@@ -1,231 +1,169 @@
+"""
+12-1 momentum backtest: monthly, equal-weighted, net of trading costs.
+
+At each month-end:
+  1. Rank stocks by their return over the past 12 months, skipping the latest month.
+  2. Hold the top 20% in equal weights for the NEXT month (no look-ahead).
+  3. Charge trading costs on everything bought and everything sold.
+
+Main limitation: the 20 stocks were chosen because they are large today
+(survivorship bias). The "All 20 stocks" row shows how much of the result
+comes from that list rather than from momentum.
+
+Run:  pip install yfinance pandas numpy matplotlib
+      python momentum_backtest.py
+"""
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import yfinance as yf
-import matplotlib.pyplot as plt
-
-# =========================================================
-# 12–1 Momentum Factor Backtest (Monthly, Equal-Weighted)
-# =========================================================
-#
-# What this does:
-# - Downloads daily adjusted close prices using yfinance
-# - Resamples to month-end prices and computes monthly returns
-# - Computes 12–1 momentum at each month-end:
-#     - Lookback: prior 12 months
-#     - Skip: most recent 1 month (to avoid short-term reversal effects)
-# - Forms an equal-weighted portfolio of the Top N stocks by momentum
-# - Holds the portfolio for the NEXT month (no look-ahead bias)
-# - Estimates turnover and applies a simple transaction cost model
-# - Benchmarks performance against SPY
-#
-# Outputs:
-# - Annualized return, annualized volatility, Sharpe ratio, max drawdown
-# - Turnover and estimated cost drag
-# - Cumulative return chart (growth of $1)
-# - Last rebalance snapshot (top momentum names)
-# =========================================================
 
 # -------------------------
 # Parameters
 # -------------------------
-start_date = "2020-01-01"
-end_date   = "2025-01-01"   # NOTE: end is non-inclusive in yfinance
+START_DATE = "2020-01-01"
+END_DATE = "2025-01-01"  # not included, so the last month is December 2024
 
-tickers = [
-    "AAPL","MSFT","AMZN","GOOGL","META",
-    "NVDA","TSLA","JPM","BAC","XOM",
-    "JNJ","PG","KO","PEP","WMT",
-    "COST","HD","DIS","NFLX","INTC"
+TICKERS = [
+    "AAPL", "MSFT", "AMZN", "GOOGL", "META",
+    "NVDA", "TSLA", "JPM", "BAC", "XOM",
+    "JNJ", "PG", "KO", "PEP", "WMT",
+    "COST", "HD", "DIS", "NFLX", "INTC",
 ]
 
-# Portfolio size: top 20% by momentum (minimum 1)
-top_n = max(1, int(len(tickers) * 0.2))
+TOP_N = max(1, int(len(TICKERS) * 0.2))  # top 20%
+COST_BPS = 10                            # per $1 traded, on buys AND sells
+COST_RATE = COST_BPS / 10_000
 
-# Transaction cost model:
-# - cost_bps is charged per 1.0 turnover (e.g., turnover=0.5 -> cost=0.5 * cost_rate)
-cost_bps = 10
-cost_rate = cost_bps / 10000
-
-print("Universe size:", len(tickers))
-print("Top N selected each rebalance:", top_n)
-print("Transaction cost assumption:", cost_bps, "bps per 1.0 turnover")
 
 # =========================================================
-# 1) Download Data & Build Monthly Returns
+# 1) Data
 # =========================================================
-# yfinance returns a multi-index column DataFrame; "Close" is used here
-data = yf.download(tickers, start=start_date, end=end_date, progress=False)
-prices_daily = data["Close"]
+def month_end_close(symbols):
+    """Month-end prices. auto_adjust=True includes dividends and splits."""
+    close = yf.download(symbols, start=START_DATE, end=END_DATE,
+                        auto_adjust=True, progress=False)["Close"]
+    if isinstance(symbols, str):
+        close = close.squeeze()
+    return close.resample("ME").last()
 
-# Convert daily prices to month-end prices
-monthly_prices = prices_daily.resample("ME").last()
 
-# Compute monthly simple returns
-monthly_returns = monthly_prices.pct_change()
+prices = month_end_close(TICKERS)
+spy = month_end_close("SPY")
+tbill = month_end_close("^IRX").reindex(prices.index).ffill()  # 13-week T-bill yield, in %
 
-# Realized performance uses NEXT-month returns (t -> t+1)
-# This ensures portfolio decisions at month-end t are evaluated using month t+1 returns
-monthly_returns_next = monthly_returns.shift(-1)
+missing = prices.columns[prices.isna().any()].tolist()
+missing += [t for t in TICKERS if t not in prices.columns]
+if missing or spy.isna().any() or tbill.isna().any():
+    raise SystemExit(f"Price data is incomplete, so results would be wrong. "
+                     f"Try again in a minute. Missing stocks: {missing or 'none'}")
 
-print("\nMonthly prices shape:", monthly_prices.shape)
-print("Monthly returns shape:", monthly_returns.shape)
+returns = prices.pct_change()
+spy_returns = spy.pct_change()
 
-# =========================================================
-# 2) Feature Engineering: 12–1 Momentum
-# =========================================================
-# 12–1 momentum at month-end t uses returns from (t-12 ... t-2), excluding (t-1)
-# Implementation:
-# - shift(1): removes the most recent month return from the lookback window
-# - rolling(11): multiplies the remaining 11 months of (1 + return)
-momentum_12_1 = (1 + monthly_returns).shift(1).rolling(11).apply(np.prod, raw=True) - 1
-
-# =========================================================
-# 3) Portfolio Construction & Backtest (No Look-Ahead)
-# =========================================================
-selected_assets_by_month = []
-gross_returns = []
-
-for dt in monthly_returns.index:
-    # Ranking signal available at month-end dt
-    mom_row = momentum_12_1.loc[dt].dropna()
-
-    # Realized returns are next month returns (dt -> dt+1)
-    ret_next_row = monthly_returns_next.loc[dt]
-
-    # Skip early months where momentum cannot be computed (NaNs)
-    # Also skip if next-month returns are missing
-    if len(mom_row) < top_n or ret_next_row.isna().all():
-        selected_assets_by_month.append(set())
-        gross_returns.append(np.nan)
-        continue
-
-    # Select Top N assets by momentum
-    top_assets = mom_row.sort_values(ascending=False).head(top_n).index
-    selected_assets_by_month.append(set(top_assets))
-
-    # Equal-weighted next-month return of selected assets
-    gross_ret = ret_next_row[list(top_assets)].mean()
-    gross_returns.append(gross_ret)
-
-# Convert to a time series and drop initial NaN periods
-gross_returns = pd.Series(gross_returns, index=monthly_returns.index, name="gross_ret").dropna()
+# The T-bill yield known at the START of each month is that month's risk-free return
+rf = ((1 + tbill / 100) ** (1 / 12) - 1).shift(1)
 
 # =========================================================
-# 4) Turnover & Net Returns (Cost Adjustment)
+# 2) 12-1 momentum signal
 # =========================================================
-# Turnover approximation:
-# - For two consecutive monthly portfolios, compute overlap ratio
-# - turnover = 1 - overlap/top_n
-# - Net return = Gross return - (cost_rate * turnover)
-turnover_list = []
-prev_set = None
-
-# Map each month to its selected asset set
-sel_map = {d: s for d, s in zip(monthly_returns.index, selected_assets_by_month)}
-
-for dt in gross_returns.index:
-    curr_set = sel_map.get(dt, set())
-
-    # First valid month or missing portfolio -> assume zero cost
-    if prev_set is None or len(curr_set) == 0 or len(prev_set) == 0:
-        turnover_list.append(0.0)
-    else:
-        overlap = len(curr_set.intersection(prev_set))
-        turnover_list.append(1 - overlap / top_n)
-
-    prev_set = curr_set
-
-turnover = pd.Series(turnover_list, index=gross_returns.index, name="turnover")
-net_returns = (gross_returns - cost_rate * turnover).rename("net_ret")
+# At month-end t: return from month-end t-12 to month-end t-1.
+# That is 11 monthly returns, leaving out the latest month.
+momentum = prices.shift(1) / prices.shift(12) - 1
 
 # =========================================================
-# 5) Benchmark: SPY (Aligned to Next-Month Returns)
+# 3) Backtest
 # =========================================================
-spy = yf.download("SPY", start=start_date, end=end_date, progress=False, auto_adjust=True)["Close"].squeeze()
-spy_monthly = spy.resample("ME").last()
-spy_returns = spy_monthly.pct_change().shift(-1).rename("spy_ret")
+dates = prices.index
+rows, holdings = [], {}
+drifted = pd.Series(0.0, index=prices.columns)  # weights just before rebalancing; starts in cash
 
+for decide, realize in zip(dates[:-1], dates[1:]):
+    signal = momentum.loc[decide]
+    if signal.isna().any():
+        continue  # not enough history yet
 
-# Align everything to common dates
-aligned_ret = pd.concat([gross_returns, net_returns, spy_returns], axis=1, join="inner").dropna()
-aligned_ret.columns = ["gross_ret", "net_ret", "spy_ret"]
+    # Choose using information available at "decide"
+    top = signal.nlargest(TOP_N).index
+    target = pd.Series(0.0, index=prices.columns)
+    target[top] = 1 / TOP_N
+    holdings[decide] = list(top)
+
+    # Dollars bought + dollars sold, as a share of the portfolio.
+    # Using drifted weights also counts trades that reset winners to equal weight.
+    traded = (target - drifted).abs().sum()
+    cost = COST_RATE * traded
+
+    # Earn the following month's return
+    r = returns.loc[realize]
+    gross = (target * r).sum()
+
+    rows.append({
+        "date": realize,
+        "Momentum (gross)": gross,
+        "Momentum (net)": (1 - cost) * (1 + gross) - 1,
+        "All 20 stocks": r.mean(),
+        "SPY": spy_returns.loc[realize],
+        "rf": rf.loc[realize],
+        "traded": traded,
+    })
+
+    drifted = target * (1 + r) / (1 + gross)
+
+results = pd.DataFrame(rows).set_index("date")
+STRATEGIES = ["Momentum (gross)", "Momentum (net)", "All 20 stocks", "SPY"]
+
 
 # =========================================================
-# 6) Performance Metrics
+# 4) Performance
 # =========================================================
-def performance_metrics(r: pd.Series) -> dict:
-    """Compute annualized return/vol, Sharpe, and max drawdown from monthly returns."""
-    ann_ret = r.mean() * 12
-    ann_vol = r.std() * np.sqrt(12)
-    sharpe = ann_ret / ann_vol if ann_vol != 0 else np.nan
-
-    cum = (1 + r).cumprod()
-    dd = cum / cum.cummax() - 1
-    mdd = dd.min()
-
+def performance(r, rf):
+    growth = (1 + r).cumprod()
+    peak = growth.cummax().clip(lower=1.0)  # the starting $1 counts as a peak
+    excess = r - rf
     return {
-        "Annual Return": ann_ret,
-        "Annual Vol": ann_vol,
-        "Sharpe": sharpe,
-        "Max Drawdown": mdd
+        "CAGR": growth.iloc[-1] ** (12 / len(r)) - 1,     # compounded yearly growth
+        "Avg return": r.mean() * 12,                      # simple average, for comparison
+        "Volatility": r.std() * np.sqrt(12),
+        "Sharpe": excess.mean() / excess.std() * np.sqrt(12),
+        "Max drawdown": (growth / peak - 1).min(),
     }
 
-metrics_df = pd.DataFrame(
-    [
-        performance_metrics(aligned_ret["gross_ret"]),
-        performance_metrics(aligned_ret["net_ret"]),
-        performance_metrics(aligned_ret["spy_ret"])
-    ],
-    index=["Momentum (Gross)", "Momentum (Net)", "SPY"]
-)
 
-# Pretty-print formatting
-pretty = metrics_df.copy()
-pretty["Annual Return"] = pretty["Annual Return"].map(lambda x: f"{x:.2%}")
-pretty["Annual Vol"]    = pretty["Annual Vol"].map(lambda x: f"{x:.2%}")
-pretty["Sharpe"]        = pretty["Sharpe"].map(lambda x: f"{x:.2f}")
-pretty["Max Drawdown"]  = pretty["Max Drawdown"].map(lambda x: f"{x:.2%}")
+summary = pd.DataFrame({s: performance(results[s], results["rf"]) for s in STRATEGIES}).T
 
-print("\n===== Performance Summary (Aligned Period) =====")
-print(pretty)
+pretty = summary.copy().astype(object)
+for col in summary.columns:
+    fmt = "{:.2f}" if col == "Sharpe" else "{:.1%}"
+    pretty[col] = summary[col].map(fmt.format)
 
-# Turnover and cost diagnostics
-avg_turnover = turnover.loc[aligned_ret.index].mean()
-avg_cost_drag_monthly = (cost_rate * turnover.loc[aligned_ret.index]).mean()
-annual_cost_drag = (aligned_ret["gross_ret"] - aligned_ret["net_ret"]).mean() * 12
+print(f"\nPeriod: {results.index[0]:%b %Y} to {results.index[-1]:%b %Y} ({len(results)} months)")
+print(f"Holding the top {TOP_N} of {len(TICKERS)} stocks, {COST_BPS} bps per $1 traded\n")
+print(pretty.to_string())
 
-print("\n===== Turnover & Cost Summary =====")
-print("Average monthly turnover:", f"{avg_turnover:.2%}")
-print("Average monthly cost drag:", f"{avg_cost_drag_monthly:.4%}", f"(using {cost_bps} bps)")
-print("Approx. annualized cost drag:", f"{annual_cost_drag:.2%}")
+cost_drag = summary.loc["Momentum (gross)", "CAGR"] - summary.loc["Momentum (net)", "CAGR"]
+print(f"\nAverage traded each month (buys + sells): {results['traded'].mean():.1%}")
+print(f"Cost per year: {cost_drag:.2%}")
+print(f"Average risk-free rate: {results['rf'].mean() * 12:.2%}")
+
+last = max(holdings)
+print(f"\nLast portfolio, chosen {last:%b %d, %Y}: {', '.join(holdings[last])}")
+
+results.to_csv("momentum_results.csv")
 
 # =========================================================
-# 7) Plot Cumulative Returns (Growth of $1)
+# 5) Chart: growth of $1
 # =========================================================
-aligned_cum = (1 + aligned_ret).cumprod()
+growth = (1 + results[["Momentum (net)", "All 20 stocks", "SPY"]]).cumprod()
+start = pd.DataFrame(1.0, index=[dates[dates < growth.index[0]][-1]], columns=growth.columns)
+growth = pd.concat([start, growth])
 
-plt.figure(figsize=(10, 6))
-plt.plot(aligned_cum["gross_ret"], label="Momentum (Gross)")
-plt.plot(aligned_cum["net_ret"], label="Momentum (Net)", linestyle="--")
-plt.plot(aligned_cum["spy_ret"], label="SPY (Benchmark)", linestyle=":")
-plt.title("Cumulative Returns: 12–1 Momentum (Gross/Net) vs SPY")
-plt.xlabel("Date")
-plt.ylabel("Growth of $1")
-plt.legend()
-plt.grid(True)
+ax = growth.plot(figsize=(10, 6), style=["-", "--", ":"], linewidth=2)
+ax.set_title("Growth of $1: 12-1 momentum (after costs)")
+ax.set_xlabel("")
+ax.set_ylabel("Value of $1 invested")
+ax.grid(alpha=0.3)
+plt.tight_layout()
+plt.savefig("momentum_chart.png", dpi=150)
 plt.show()
-
-# =========================================================
-# 8) Last Rebalance Snapshot (For Reporting / Discussion)
-# =========================================================
-# Provides a quick view of which names have the strongest momentum signal
-# on the last aligned month (useful for README or interview discussion).
-last_date = aligned_ret.index[-1]
-
-snapshot = pd.DataFrame({
-    "mom_12_1": momentum_12_1.loc[last_date],
-    "next_month_ret": monthly_returns_next.loc[last_date]
-}).dropna().sort_values("mom_12_1", ascending=False)
-
-print("\nLast rebalance month:", last_date.date())
-print("Top 10 momentum names:\n", snapshot.head(10))
